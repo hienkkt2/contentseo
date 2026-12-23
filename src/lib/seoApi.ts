@@ -15,6 +15,12 @@ async function readJsonError(res: Response): Promise<string> {
   } catch {
     // ignore parse failure
   }
+  if (res.status === 404) {
+    return 'Không kết nối được tới đường dẫn xử lý AI (404). Vui lòng tải lại trang hoặc thử lại sau vài giây.';
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return `Máy chủ AI đang bận hoặc tạm khởi động lại (${res.status}). Vui lòng thử lại sau ít giây.`;
+  }
   return `Lỗi máy chủ (${res.status}). Vui lòng thử lại.`;
 }
 

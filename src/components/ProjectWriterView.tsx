@@ -74,7 +74,7 @@ async function compressImageFile(file: File, index: number): Promise<UploadedPho
     el.src = dataUrl;
   });
 
-  const maxEdge = 1280;
+  const maxEdge = 1024;
   let { width, height } = img;
   if (width > maxEdge || height > maxEdge) {
     const scale = maxEdge / Math.max(width, height);
@@ -91,7 +91,7 @@ async function compressImageFile(file: File, index: number): Promise<UploadedPho
   }
   ctx.drawImage(img, 0, 0, width, height);
 
-  const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+  const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.72);
   const commaIdx = compressedDataUrl.indexOf(',');
   const base64 = commaIdx !== -1 ? compressedDataUrl.slice(commaIdx + 1) : '';
 
