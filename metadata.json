@@ -1,0 +1,6 @@
+{
+  "name": "ViếtChuẩn SEO",
+  "description": "Công cụ viết bài content chuẩn SEO tiếng Việt tích hợp AI lập dàn ý chi tiết, phân bổ từ khóa tự nhiên vào tiêu đề và thẻ H, quản lý bài viết và kiểm tra chuẩn SEO real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

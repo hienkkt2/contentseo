@@ -1,0 +1,218 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user workspace metadata stored under the owner's UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the profile owner."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User display name shown inside the workspace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "Article": {
+      "title": "Article",
+      "description": "An SEO content article with metadata, structured outline, full markdown body, and real-time SEO metrics.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the article owner."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Working title / H1 of the article."
+        },
+        "seoTitle": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Meta SEO title shown in search engine results."
+        },
+        "metaDescription": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "Meta description snippet shown in search results."
+        },
+        "slug": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[a-z0-9\\-]*$",
+          "description": "SEO-friendly URL slug without diacritics."
+        },
+        "primaryKeyword": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Main target SEO keyword."
+        },
+        "secondaryKeywords": {
+          "type": "array",
+          "description": "Bounded list (max 20) of secondary/LSI keywords."
+        },
+        "searchIntent": {
+          "type": "string",
+          "enum": ["informational", "commercial", "guide", "comparison"],
+          "description": "Target search intent of the article."
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["professional", "friendly", "persuasive", "academic"],
+          "description": "Writing tone for generated outlines and content."
+        },
+        "targetWords": {
+          "type": "number",
+          "description": "Target word count (300 to 5000)."
+        },
+        "audience": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Target reader profile and editorial notes."
+        },
+        "outline": {
+          "type": "array",
+          "description": "Bounded list (max 40) of structured H1/H2/H3 outline nodes with assigned keywords."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 60000,
+          "description": "Full Markdown article content."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "outlined", "completed", "published"],
+          "description": "Editorial workflow status."
+        },
+        "seoScore": {
+          "type": "number",
+          "description": "Calculated real-time SEO score from 0 to 100."
+        },
+        "wordCount": {
+          "type": "number",
+          "description": "Total word count of the article body."
+        },
+        "keywordCoverage": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Compact ratio showing covered vs total keywords (e.g., 5/6)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "seoTitle",
+        "metaDescription",
+        "slug",
+        "primaryKeyword",
+        "secondaryKeywords",
+        "searchIntent",
+        "tone",
+        "targetWords",
+        "audience",
+        "outline",
+        "content",
+        "status",
+        "seoScore",
+        "wordCount",
+        "keywordCoverage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "KeywordSet": {
+      "title": "KeywordSet",
+      "description": "A reusable cluster of primary and secondary SEO keywords saved by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Cluster display name."
+        },
+        "primaryKeyword": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Primary keyword for the cluster."
+        },
+        "secondaryKeywords": {
+          "type": "array",
+          "description": "Bounded list (max 20) of secondary keywords."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional editorial notes for this keyword set."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "primaryKeyword",
+        "secondaryKeywords",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private profile document scoped strictly to the owning user."
+    },
+    "/users/{userId}/articles/{articleId}": {
+      "schema": { "$ref": "#/entities/Article" },
+      "description": "SEO articles owned and managed strictly by the authenticated user."
+    },
+    "/users/{userId}/keywordSets/{setId}": {
+      "schema": { "$ref": "#/entities/KeywordSet" },
+      "description": "Saved reusable keyword clusters owned strictly by the authenticated user."
+    }
+  }
+}

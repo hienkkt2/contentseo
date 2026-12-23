@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 120));
+    }
+
+    function isValidOutlineList(arr) {
+      return arr is list
+        && arr.size() <= 40
+        && (arr.size() == 0 || (
+          arr[0] is map
+          && arr[0].keys().hasAll(['id', 'level', 'text', 'keywords', 'notes'])
+          && arr[0].keys().hasOnly(['id', 'level', 'text', 'keywords', 'notes'])
+          && arr[0].id is string && arr[0].id.size() <= 64
+          && arr[0].level in ['h1', 'h2', 'h3']
+          && arr[0].text is string && arr[0].text.size() <= 240
+          && isValidStringList(arr[0].keywords, 20)
+          && arr[0].notes is string && arr[0].notes.size() <= 600
+        ));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArticle(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.title is string && data.title.size() <= 200
+        && data.seoTitle is string && data.seoTitle.size() <= 160
+        && data.metaDescription is string && data.metaDescription.size() <= 320
+        && data.slug is string && data.slug.size() <= 160 && data.slug.matches('^[a-z0-9\\-]*$')
+        && data.primaryKeyword is string && data.primaryKeyword.size() <= 120
+        && isValidStringList(data.secondaryKeywords, 20)
+        && data.searchIntent in ['informational', 'commercial', 'guide', 'comparison']
+        && data.tone in ['professional', 'friendly', 'persuasive', 'academic']
+        && data.targetWords is number && data.targetWords >= 300 && data.targetWords <= 5000
+        && data.audience is string && data.audience.size() <= 500
+        && isValidOutlineList(data.outline)
+        && data.content is string && data.content.size() <= 60000
+        && data.status in ['draft', 'outlined', 'completed', 'published']
+        && data.seoScore is number && data.seoScore >= 0 && data.seoScore <= 100
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 50000
+        && data.keywordCoverage is string && data.keywordCoverage.size() <= 20
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKeywordSet(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.name is string && data.name.size() <= 120
+        && data.primaryKeyword is string && data.primaryKeyword.size() <= 120
+        && isValidStringList(data.secondaryKeywords, 20)
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId}/profile/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(docId)
+        && incoming().keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(docId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(docId);
+    }
+
+    match /users/{userId}/articles/{articleId} {
+      allow get: if isOwner(userId) && isValidId(articleId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(articleId)
+        && incoming().keys().hasAll([
+          'ownerId', 'title', 'seoTitle', 'metaDescription', 'slug',
+          'primaryKeyword', 'secondaryKeywords', 'searchIntent', 'tone',
+          'targetWords', 'audience', 'outline', 'content', 'status',
+          'seoScore', 'wordCount', 'keywordCoverage', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'title', 'seoTitle', 'metaDescription', 'slug',
+          'primaryKeyword', 'secondaryKeywords', 'searchIntent', 'tone',
+          'targetWords', 'audience', 'outline', 'content', 'status',
+          'seoScore', 'wordCount', 'keywordCoverage', 'createdAt', 'updatedAt'
+        ])
+        && isValidArticle(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(articleId)
+        && isValidArticle(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit full article metadata, outline, or body content
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'seoTitle', 'metaDescription', 'slug',
+            'primaryKeyword', 'secondaryKeywords', 'searchIntent', 'tone',
+            'targetWords', 'audience', 'outline', 'content', 'status',
+            'seoScore', 'wordCount', 'keywordCoverage', 'updatedAt'
+          ])
+          // Action: Status transition only
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(articleId);
+    }
+
+    match /users/{userId}/keywordSets/{setId} {
+      allow get: if isOwner(userId) && isValidId(setId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(setId)
+        && incoming().keys().hasAll([
+          'ownerId', 'name', 'primaryKeyword', 'secondaryKeywords', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'name', 'primaryKeyword', 'secondaryKeywords', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidKeywordSet(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(setId)
+        && isValidKeywordSet(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'primaryKeyword', 'secondaryKeywords', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(setId);
+    }
+  }
+}
