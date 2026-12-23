@@ -84,13 +84,29 @@ async function createJsonInteraction<T>(params: {
   systemInstruction: string;
   schema: Record<string, unknown>;
   thinkingLevel?: 'low' | 'medium';
+  images?: Array<{ mimeType: string; data: string }>;
 }): Promise<T> {
+  const inputPayload =
+    params.images && params.images.length > 0
+      ? [
+          ...params.images.map((img) => ({
+            type: 'image' as const,
+            mime_type: img.mimeType,
+            data: img.data,
+          })),
+          {
+            type: 'text' as const,
+            text: params.prompt,
+          },
+        ]
+      : params.prompt;
+
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const interaction = await ai.interactions.create({
         model: MODEL_NAME,
-        input: params.prompt,
+        input: inputPayload,
         system_instruction: params.systemInstruction,
         generation_config: {
           thinking_level: params.thinkingLevel ?? 'low',
@@ -115,7 +131,7 @@ async function createJsonInteraction<T>(params: {
 }
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 function buildCompanyContext(raw: unknown): {
   summary: string;
@@ -770,10 +786,12 @@ ${text}`,
   }
 });
 
-// 6. Dedicated Project Case-Study Writer (completed & in-progress construction projects)
+const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+// 6. Dedicated Project Case-Study Writer with multimodal photo analysis (completed & in-progress construction projects)
 app.post('/api/seo/project-article', async (req: Request, res: Response) => {
   if (!ensureApiKey(res)) return;
-  const projectName = safeStr(req.body?.projectName, 180);
+  const rawProjectName = safeStr(req.body?.projectName, 180);
   const projectStatus =
     req.body?.projectStatus === 'in_progress_project'
       ? 'in_progress_project'
@@ -799,12 +817,43 @@ app.post('/api/seo/project-article', async (req: Request, res: Response) => {
       );
   const tone = safeStr(req.body?.tone, 30) || 'professional';
 
-  if (!projectName || !projectAddress) {
+  // Validate uploaded photos (optional, up to 8 compressed images)
+  const rawPhotos = Array.isArray(req.body?.photos) ? req.body.photos.slice(0, 8) : [];
+  const photos: Array<{ fileName: string; mimeType: string; data: string; caption: string }> = [];
+  for (let i = 0; i < rawPhotos.length; i += 1) {
+    const item = rawPhotos[i] as Record<string, unknown>;
+    if (!item || typeof item !== 'object') continue;
+    const mimeRaw = safeStr(item.mimeType, 40).toLowerCase();
+    const mimeType = ALLOWED_IMAGE_MIME.has(mimeRaw) ? mimeRaw : 'image/jpeg';
+    let data = typeof item.data === 'string' ? item.data.trim() : '';
+    const commaIdx = data.indexOf(',');
+    if (data.startsWith('data:') && commaIdx !== -1) {
+      data = data.slice(commaIdx + 1).trim();
+    }
+    if (!data || data.length > 4_000_000) continue;
+    const fileName =
+      safeStr(item.fileName, 120).replace(/[^a-zA-Z0-9._-]/g, '-') ||
+      `anh-cong-trinh-${i + 1}.jpg`;
+    const caption = safeStr(item.caption, 200);
+    photos.push({ fileName, mimeType, data, caption });
+  }
+
+  if (!projectAddress) {
     res.status(400).json({
-      error: 'Vui lòng nhập Tên dự án và Địa chỉ công trình cụ thể.',
+      error: 'Vui lòng nhập Địa chỉ công trình cụ thể để tối ưu Title và thẻ H theo địa điểm.',
     });
     return;
   }
+
+  if (!rawProjectName && photos.length === 0) {
+    res.status(400).json({
+      error: 'Vui lòng nhập Tên dự án hoặc tải lên ít nhất 1 ảnh công trình để hệ thống đánh giá và viết bài.',
+    });
+    return;
+  }
+
+  const hasPhotos = photos.length > 0;
+  const projectName = rawProjectName || `Công trình thực tế tại ${projectAddress}`;
 
   const primaryKeyword =
     rawPrimary ||
@@ -819,30 +868,69 @@ app.post('/api/seo/project-article', async (req: Request, res: Response) => {
       ? externalSitesRaw
       : ['https://xaynhatrongoinamdinh.com/'];
 
+  const allLocalOptions = [targetLocation, ...localAreas].filter(Boolean);
+  const localRotationHint = allLocalOptions.length
+    ? allLocalOptions.join(', ')
+    : projectAddress;
+
+  const photoInstructionBlock = hasPhotos
+    ? `PHÂN TÍCH ẢNH CÔNG TRÌNH THỰC TẾ (CỰC KỲ QUAN TRỌNG — đã gửi kèm ${photos.length} ảnh theo đúng thứ tự Ảnh 1 → Ảnh ${photos.length}):
+- Hãy QUAN SÁT KỸ từng bức ảnh để đánh giá trung thực: phong cách kiến trúc, số tầng ước lượng (nếu thấy rõ), loại mái (mái Nhật, mái Thái, mái bằng...), màu sắc/vật liệu mặt tiền, cảnh quan sân vườn/cổng rào, tiến độ thi công thực tế (móng, cốt thép, cốp pha, xây tô hay đã hoàn thiện sơn bả, nội thất...).
+- Ghi lại nhận xét chân thực vào "photoEvaluation":
+  + detectedStyle: Mô tả ngắn gọn loại hình/phong cách nhìn thấy trong ảnh.
+  + detectedStage: Tình trạng/giai đoạn thực tế nhìn thấy trong ảnh (vd: "Hoàn thiện mặt tiền & ngoại thất", "Đang thi công phần thô tầng 2"...).
+  + keyObservations: 3–6 gạch đầu dòng cụ thể bám sát chi tiết nhìn thấy trong ảnh. KHÔNG bịa diện tích đất, giá tiền hay vật liệu không thấy rõ.
+  + photoCaptions: mảng ĐÚNG ${photos.length} phần tử (index từ 1 đến ${photos.length}), mỗi phần tử gồm alt chuẩn SEO (có từ khóa + địa điểm/địa chỉ) và caption mô tả đúng góc chụp của ảnh đó.
+- LỒNG GHÉP ${photos.length} thẻ <figure data-photo-index="N"> tương ứng (N từ 1 đến ${photos.length}) xen kẽ đúng vào các mục nội dung phù hợp trong bài HTML:
+  <figure data-photo-index="N"><img src="${photos[0].fileName}" alt="Alt chuẩn SEO chứa từ khóa + địa điểm" /><figcaption>Chú thích thực tế cho ảnh N</figcaption></figure>
+  (Thay src bằng đúng tên file tương ứng: ${photos.map((p, idx) => `Ảnh ${idx + 1} = "${p.fileName}"`).join(', ')}).
+- Hãy chọn "projectName" ngắn gọn, chính xác theo đúng công trình nhìn thấy trên ảnh (nếu người dùng chưa nhập tên cụ thể thì đặt lại cho chuẩn xác, dễ nhớ).`
+    : `- Chưa có ảnh tải lên: chèn 2–3 vị trí gợi ý ảnh <figure><img src="url-anh-cong-trinh" alt="Mô tả ảnh dự án + địa chỉ cụ thể" /><figcaption>Chú thích ảnh ngắn gọn</figcaption></figure>, và trả về "photoEvaluation": null.`;
+
   const structureGuide =
     projectStatus === 'in_progress_project'
-      ? `BỐ CỤC BÀI VIẾT DỰ ÁN ĐANG THI CÔNG:
-- <h1>: Nêu bật dự án đang thi công + từ khóa chính + địa chỉ/địa điểm công trình.
+      ? `BỐ CỤC BÀI VIẾT DỰ ÁN ĐANG THI CÔNG (MỌI thẻ H1, H2, H3 PHẢI có từ khóa + địa điểm/địa chỉ/phường xã):
+- <h1>: Dự án đang thi công + từ khóa chính + địa chỉ "${projectAddress}".
 - <p> mở bài: Chạm thực tế nhu cầu gia chủ và nhắc trực tiếp "${primaryKeyword}" cùng địa chỉ "${projectAddress}" trong 100 từ đầu tiên.
-- <h2>Thông tin tổng quan công trình ... tại ${projectAddress}</h2> kèm bảng/danh sách <section class="project-specs"> ghi CHÍNH XÁC thông tin đã nhập (không bịa số).
-- <h2>Cập nhật tiến độ thi công thực tế tại ...</h2> mô tả hạng mục đang triển khai bám sát dữ liệu người dùng nhập.
-- <h2>Tiêu chuẩn kỹ thuật, vật liệu & giám sát công trường tại ...</h2> (có thể chia <h3> chi tiết từng hạng mục).
-- <h2>Kế hoạch hoàn thiện & bàn giao dự án ...</h2>
-- <h2>Tham khảo thêm kinh nghiệm thiết kế & thi công khu vực ...</h2> (đồng thời lồng ghép các phường/xã lân cận nếu có).`
-      : `BỐ CỤC BÀI VIẾT DỰ ÁN ĐÃ BÀN GIAO:
-- <h1>: Nêu bật công trình đã hoàn thiện + từ khóa chính + địa chỉ/địa điểm công trình.
+- <h2>: Tổng quan công trình + từ khóa + "${projectAddress}" kèm <section class="project-specs"> ghi CHÍNH XÁC thông tin đã nhập + nhận định từ ảnh thực tế (không bịa số).
+- <h2>: Cập nhật tiến độ thực tế + từ khóa phụ/chính + địa điểm/phường xã (phân tích sâu theo đúng hình ảnh công trường nếu có).
+- <h2>: Tiêu chuẩn kỹ thuật, vật liệu & giám sát + từ khóa + địa điểm/phường xã (chia các <h3> cụ thể, MỌI <h3> cũng chứa từ khóa + địa điểm/phường xã).
+- <h2>: Kế hoạch hoàn thiện & bàn giao + từ khóa + địa điểm.
+- <h2>: Kinh nghiệm & lưu ý thi công cho gia chủ + từ khóa + phường/xã lân cận (${localRotationHint}).`
+      : `BỐ CỤC BÀI VIẾT DỰ ÁN ĐÃ BÀN GIAO (MỌI thẻ H1, H2, H3 PHẢI có từ khóa + địa điểm/địa chỉ/phường xã):
+- <h1>: Công trình đã hoàn thiện + từ khóa chính + địa chỉ "${projectAddress}".
 - <p> mở bài: Giới thiệu dự án hoàn thiện thực tế, chứa "${primaryKeyword}" và địa chỉ "${projectAddress}" trong 100 từ đầu tiên.
-- <h2>Thông tin dự án ... tại ${projectAddress}</h2> kèm bảng/danh sách <section class="project-specs"> ghi CHÍNH XÁC thông tin đã nhập.
-- <h2>Yêu cầu của gia chủ & giải pháp thiết kế công năng tại ...</h2>
-- <h2>Điểm nhấn kiến trúc, vật liệu & thi công hoàn thiện ...</h2> (kèm <h3> chi tiết).
-- <h2>Kết quả bàn giao thực tế & lý do gia chủ tin chọn ...</h2>
-- <h2>Gợi ý cho gia chủ đang chuẩn bị làm nhà tại ...</h2> (lồng ghép tự nhiên các phường/xã lân cận nếu có).`;
+- <h2>: Thông tin dự án + từ khóa + "${projectAddress}" kèm <section class="project-specs"> ghi CHÍNH XÁC thông tin đã nhập + đánh giá từ ảnh thực tế.
+- <h2>: Yêu cầu gia chủ & giải pháp công năng + từ khóa + địa điểm/phường xã.
+- <h2>: Đánh giá kiến trúc, vật liệu & hoàn thiện + từ khóa + địa điểm/phường xã (kèm các <h3> chi tiết từng góc nhìn/không gian thấy trong ảnh, MỌI <h3> cũng chứa từ khóa + địa điểm/phường xã).
+- <h2>: Kết quả bàn giao thực tế & lý do gia chủ tin chọn + từ khóa + địa điểm.
+- <h2>: Gợi ý cho gia chủ chuẩn bị xây nhà + từ khóa + phường/xã lân cận (${localRotationHint}).`;
+
+  const photoMetadataList = hasPhotos
+    ? `\nDANH SÁCH ẢNH ĐÃ GỬI KÈM (theo đúng thứ tự):\n${photos
+        .map(
+          (p, i) =>
+            `- Ảnh ${i + 1}: file="${p.fileName}"${p.caption ? ` | Ghi chú người dùng: "${p.caption}"` : ''}`
+        )
+        .join('\n')}`
+    : '';
 
   try {
     const result = await createJsonInteraction<{
+      projectName: string;
       seoTitle: string;
       metaDescription: string;
       slug: string;
+      photoEvaluation?: {
+        detectedStyle: string;
+        detectedStage: string;
+        keyObservations: string[];
+        photoCaptions: Array<{
+          index: number;
+          alt: string;
+          caption: string;
+        }>;
+      } | null;
       outline: Array<{
         level: 'h1' | 'h2' | 'h3';
         text: string;
@@ -851,36 +939,40 @@ app.post('/api/seo/project-article', async (req: Request, res: Response) => {
       }>;
       html: string;
     }>({
-      systemInstruction: `Bạn là Giám đốc nội dung & Kỹ sư tư vấn của ${company.websites[0] ? 'Công ty Nhà Mới' : 'đơn vị thiết kế thi công'} chuyên viết BÀI VIẾT DỰ ÁN THỰC TẾ (Case Study / Nhật ký công trình) chuẩn Local SEO dưới dạng HTML sạch.
+      images: photos.map((p) => ({ mimeType: p.mimeType, data: p.data })),
+      systemInstruction: `Bạn là Giám đốc nội dung & Kiến trúc sư tư vấn của Công ty Nhà Mới, chuyên đánh giá ảnh công trình thực tế và viết BÀI VIẾT DỰ ÁN (Case Study / Nhật ký thi công) chuẩn Local SEO dưới dạng HTML sạch.
 
 QUY TẮC BẮT BUỘC:
 1. **seoTitle (50–70 ký tự)**: BẮT BUỘC chứa cả từ khóa chính VÀ ĐỊA CHỈ/ĐỊA ĐIỂM công trình (ưu tiên phường/xã + tỉnh trong "${projectAddress}") một cách tự nhiên, uy tín.
-2. **metaDescription (138–160 ký tự)**: Chứa tên dự án/loại công trình, địa chỉ cụ thể "${projectAddress}", trạng thái (${statusLabel}) và lời mời gọi tư vấn tinh tế.
-3. **Thẻ H1/H2/H3**: Kết hợp tự nhiên từ khóa chính/phụ + địa chỉ công trình hoặc các phường/xã lân cận được cung cấp (${localAreas.join(', ') || targetLocation}).
-4. **html**: CHỈ xuất mã HTML sạch nội dung bài viết (<h1>, <h2>, <h3>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <strong>, <em>, <figure>, <img>, <figcaption>, <section class="project-specs">, <a href="...">). KHÔNG dùng Markdown, KHÔNG bọc \`\`\`html, KHÔNG xuất <html>/<head>/<body>.
-5. **Trung thực tuyệt đối**: Chỉ dùng đúng thông tin dự án người dùng cung cấp (chủ đầu tư, địa chỉ, diện tích, số tầng, tiến độ, vật liệu). KHÔNG tự bịa giá tiền hợp đồng, không bịa lời nhận xét giả, không tự bịa số điện thoại hay tỉnh ngoài phạm vi.
-6. **Hình ảnh & Liên kết**:
-   - Chèn 2–3 vị trí gợi ý ảnh thực tế <figure><img src="url-anh-cong-trinh" alt="Mô tả ảnh dự án + địa chỉ cụ thể" /><figcaption>Chú thích ảnh ngắn gọn</figcaption></figure>.
+2. **metaDescription (138–160 ký tự)**: Chứa loại công trình/dự án, địa chỉ cụ thể "${projectAddress}", trạng thái (${statusLabel}) và lời mời gọi tư vấn tinh tế.
+3. **QUY TẮC BẮT BUỘC CHO TOÀN BỘ THẺ H (<h1>, <h2>, <h3>)**:
+   - **MỌI thẻ H1, H2 và H3** trong bài viết ĐỀU PHẢI chứa tự nhiên **CẢ [từ khóa chính hoặc từ khóa phụ] VÀ [địa điểm / địa chỉ / phường xã]**!
+   - Không được để bất kỳ thẻ H2 hay H3 nào thiếu từ khóa hoặc thiếu địa điểm.
+   - Xoay vòng linh hoạt giữa địa chỉ cụ thể, "${targetLocation}" và từng phường/xã lân cận (${localAreas.length ? localAreas.join(', ') : targetLocation}) để đọc tự nhiên như người viết thực thụ, không lặp lại máy móc.
+4. ${photoInstructionBlock}
+5. **html**: CHỈ xuất mã HTML sạch nội dung bài viết (<h1>, <h2>, <h3>, <p>, <ul>, <ol>, <li>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <strong>, <em>, <figure>, <img>, <figcaption>, <section class="project-specs">, <a href="...">). KHÔNG dùng Markdown, KHÔNG bọc \`\`\`html, KHÔNG xuất <html>/<head>/<body>.
+6. **Trung thực tuyệt đối**: Chỉ dùng đúng thông tin người dùng cung cấp + chi tiết thực sự nhìn thấy trong ảnh. KHÔNG tự bịa giá tiền hợp đồng, không bịa lời nhận xét giả, không bịa diện tích chưa nhập, không bịa số điện thoại hay tỉnh ngoài phạm vi (Nam Định, Ninh Bình, Hà Nam).
+7. **Liên kết**:
    - Chèn **1–2 liên kết nội bộ** trỏ về trang đăng bài (${publishingSite}) không dùng target="_blank"${internalLinkHint ? `, ưu tiên dùng: ${internalLinkHint}` : ' (vd: <a href="/du-an-thiet-ke-nha-dep">các dự án thiết kế nhà đẹp</a>)'}.
    - Chèn **1–2 liên kết sang website khác cùng hệ thống** (${effectiveExternal.join(', ')}) với target="_blank" rel="noopener" và anchor text tự nhiên (vd khi nói tới thi công trọn gói hãy trỏ về https://xaynhatrongoinamdinh.com/).
-7. KHÔNG tự viết khối liên hệ cuối bài vì hệ thống sẽ tự động gắn khung liên hệ chuẩn xác của công ty ngay bên dưới.`,
+8. KHÔNG tự viết khối liên hệ cuối bài vì hệ thống sẽ tự động gắn khung liên hệ chuẩn xác của công ty ngay bên dưới.`,
       prompt: `${company.summary}
 
 HỒ SƠ DỰ ÁN THỰC TẾ:
 - Trạng thái công trình: ${statusLabel}
-- Tên dự án: ${projectName}
+- Tên dự án do người dùng nhập: ${rawProjectName || '(Chưa nhập — hãy tự đặt tên dự án ngắn gọn theo ảnh thực tế + địa chỉ)'}
 - Địa chỉ công trình cụ thể: ${projectAddress}
 - Khu vực / Tỉnh chính: ${targetLocation}
-- Phường / xã lân cận muốn phủ Local SEO: ${localAreas.length ? localAreas.join(', ') : 'Chưa nhập'}
-- Chủ đầu tư / Gia chủ: ${ownerName || 'Gia chủ địa phương (không ghi tên riêng giả)'}
-- Quy mô / Diện tích / Số tầng: ${scale || 'Đang cập nhật'}
-- Phong cách kiến trúc: ${style || 'Hiện đại, tối ưu công năng'}
+- Phường / xã lân cận muốn phủ Local SEO trong các thẻ H: ${localAreas.length ? localAreas.join(', ') : 'Chưa nhập'}
+- Chủ đầu tư / Gia chủ: ${ownerName || 'Gia chủ địa phương (không bịa tên riêng giả)'}
+- Quy mô / Diện tích / Số tầng: ${scale || (hasPhotos ? 'Nhận xét theo thực tế nhìn thấy trong ảnh, không bịa m2' : 'Đang cập nhật')}
+- Phong cách kiến trúc: ${style || (hasPhotos ? 'Tự đánh giá chính xác theo ảnh công trình gửi kèm' : 'Hiện đại, tối ưu công năng')}
 - Hạng mục thực hiện: ${scopes.length ? scopes.join(', ') : 'Thiết kế nhà đẹp, thi công xây dựng'}
 - Năm / Tiến độ thực tế: ${timeline || (projectStatus === 'in_progress_project' ? 'Đang thi công' : 'Đã hoàn thiện bàn giao')}
-- Điểm nhấn kỹ thuật / Vật liệu / Câu chuyện thực tế: ${highlights || 'Chú trọng thông gió, ánh sáng tự nhiên, kết cấu bền vững và hồ sơ thi công minh bạch'}
+- Điểm nhấn / Ghi chú thêm: ${highlights || (hasPhotos ? 'Đánh giá chi tiết ưu điểm kiến trúc, vật liệu, tiến độ từ loạt ảnh thực tế gửi kèm' : 'Chú trọng thông gió, ánh sáng tự nhiên, kết cấu bền vững và hồ sơ thi công minh bạch')}
 - Từ khóa chính: "${primaryKeyword}"
 - Từ khóa phụ: ${secondaryKeywords.length ? secondaryKeywords.join(', ') : 'Tự lồng ghép tự nhiên theo hạng mục'}
-- Giọng văn: ${TONE_LABELS[tone] || tone}
+- Giọng văn: ${TONE_LABELS[tone] || tone}${photoMetadataList}
 
 CHIẾN LƯỢC LIÊN KẾT:
 - Website đăng bài (liên kết nội bộ): ${publishingSite}${internalLinkHint ? `\n- Đường dẫn nội bộ ưu tiên: ${internalLinkHint}` : ''}
@@ -888,13 +980,40 @@ CHIẾN LƯỢC LIÊN KẾT:
 
 ${structureGuide}
 
-Hãy xuất JSON gồm seoTitle, metaDescription, slug, outline (khớp chính xác các thẻ H1/H2/H3 trong html), và html hoàn chỉnh khoảng 950–1.350 từ.`,
+Trước khi trả kết quả, hãy tự rà soát lại: MỌI thẻ <h1>, <h2>, <h3> trong html và outline ĐÃ CÓ cả từ khóa (chính/phụ) VÀ địa điểm/địa chỉ/phường xã hay chưa? Nếu thiếu thẻ nào hãy bổ sung tự nhiên ngay.
+
+Hãy xuất JSON gồm projectName, seoTitle, metaDescription, slug, photoEvaluation, outline (khớp chính xác các thẻ H1/H2/H3 trong html), và html hoàn chỉnh khoảng 950–1.400 từ.`,
       schema: {
         type: 'object',
         properties: {
+          projectName: { type: 'string' },
           seoTitle: { type: 'string' },
           metaDescription: { type: 'string' },
           slug: { type: 'string' },
+          photoEvaluation: {
+            type: 'object',
+            properties: {
+              detectedStyle: { type: 'string' },
+              detectedStage: { type: 'string' },
+              keyObservations: {
+                type: 'array',
+                items: { type: 'string' },
+              },
+              photoCaptions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    index: { type: 'integer' },
+                    alt: { type: 'string' },
+                    caption: { type: 'string' },
+                  },
+                  required: ['index', 'alt', 'caption'],
+                },
+              },
+            },
+            required: ['detectedStyle', 'detectedStage', 'keyObservations', 'photoCaptions'],
+          },
           outline: {
             type: 'array',
             items: {
@@ -910,7 +1029,7 @@ Hãy xuất JSON gồm seoTitle, metaDescription, slug, outline (khớp chính x
           },
           html: { type: 'string' },
         },
-        required: ['seoTitle', 'metaDescription', 'slug', 'outline', 'html'],
+        required: ['projectName', 'seoTitle', 'metaDescription', 'slug', 'outline', 'html'],
       },
       thinkingLevel: 'medium',
     });
@@ -944,7 +1063,27 @@ Hãy xuất JSON gồm seoTitle, metaDescription, slug, outline (khớp chính x
       ? `${rawHtml}\n\n${company.contactHtml}`
       : rawHtml;
 
+    const photoEvaluation =
+      hasPhotos && result.photoEvaluation
+        ? {
+            detectedStyle: safeStr(result.photoEvaluation.detectedStyle, 220),
+            detectedStage: safeStr(result.photoEvaluation.detectedStage, 220),
+            keyObservations: safeStrList(result.photoEvaluation.keyObservations, 8, 280),
+            photoCaptions: (Array.isArray(result.photoEvaluation.photoCaptions)
+              ? result.photoEvaluation.photoCaptions
+              : []
+            )
+              .slice(0, 8)
+              .map((pc, idx) => ({
+                index: Number(pc.index) > 0 ? Number(pc.index) : idx + 1,
+                alt: safeStr(pc.alt, 220),
+                caption: safeStr(pc.caption, 260),
+              })),
+          }
+        : null;
+
     res.json({
+      projectName: safeStr(result.projectName, 180) || projectName,
       seoTitle: safeStr(result.seoTitle, 160),
       metaDescription: safeStr(result.metaDescription, 320),
       slug: cleanSlug,
@@ -952,6 +1091,7 @@ Hãy xuất JSON gồm seoTitle, metaDescription, slug, outline (khớp chính x
       html: finalHtml,
       primaryKeyword,
       secondaryKeywords,
+      photoEvaluation,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);

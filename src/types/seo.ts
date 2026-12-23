@@ -62,6 +62,27 @@ export interface SuggestedKeywordTopic {
 
 export type ProjectStatus = 'completed_project' | 'in_progress_project';
 
+export interface ProjectPhotoInput {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  data: string; // base64 without data URL prefix
+  caption?: string;
+}
+
+export interface ProjectPhotoCaption {
+  index: number; // 1-based matching uploaded photo order
+  alt: string;
+  caption: string;
+}
+
+export interface ProjectPhotoEvaluation {
+  detectedStyle: string;
+  detectedStage: string;
+  keyObservations: string[];
+  photoCaptions: ProjectPhotoCaption[];
+}
+
 export interface ProjectArticleRequest {
   projectName: string;
   projectStatus: ProjectStatus;
@@ -80,9 +101,16 @@ export interface ProjectArticleRequest {
   internalLinkHint: string;
   externalLinkSites: string[];
   tone: WritingTone;
+  photos?: Array<{
+    fileName: string;
+    mimeType: string;
+    data: string;
+    caption?: string;
+  }>;
 }
 
 export interface ProjectArticleResult {
+  projectName?: string;
   seoTitle: string;
   metaDescription: string;
   slug: string;
@@ -90,6 +118,7 @@ export interface ProjectArticleResult {
   html: string;
   primaryKeyword: string;
   secondaryKeywords: string[];
+  photoEvaluation?: ProjectPhotoEvaluation | null;
 }
 
 export type SeoCheckStatus = 'pass' | 'warn' | 'fail';

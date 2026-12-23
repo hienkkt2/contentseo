@@ -284,12 +284,8 @@ function AppContent() {
           )}
         </div>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-500 leading-relaxed space-y-1">
-          <p className="font-medium text-slate-700 truncate">{companyProfile.name}</p>
-          <p className="truncate">{companyProfile.hotline}</p>
-          <p className="pt-1.5 mt-1.5 border-t border-slate-100 text-[11px] text-slate-400">
-            Phát triển bởi <span className="font-medium text-slate-600">Đình Hiển</span>
-          </p>
+        <div className="p-4 border-t border-slate-200 text-[11px] text-slate-400">
+          Phát triển bởi <span className="font-medium text-slate-600">Đình Hiển</span>
         </div>
       </aside>
 

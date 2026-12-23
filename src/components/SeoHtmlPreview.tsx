@@ -8,6 +8,7 @@ interface SeoHtmlPreviewProps {
   secondaryKeywords: string[];
   locations?: string[];
   highlightKeywords: boolean;
+  photoUrls?: Record<number, string>;
 }
 
 function renderHighlightedText(
@@ -71,7 +72,8 @@ function convertDomNode(
   primaryKeyword: string,
   secondaryKeywords: string[],
   locations: string[],
-  highlight: boolean
+  highlight: boolean,
+  photoUrls: Record<number, string>
 ): ReactNode {
   if (node.nodeType === Node.TEXT_NODE) {
     return renderHighlightedText(
@@ -88,7 +90,7 @@ function convertDomNode(
   const el = node as HTMLElement;
   const tag = el.tagName.toLowerCase();
   const children = Array.from(el.childNodes).map((child, i) =>
-    convertDomNode(child, `${key}-${i}`, primaryKeyword, secondaryKeywords, locations, highlight)
+    convertDomNode(child, `${key}-${i}`, primaryKeyword, secondaryKeywords, locations, highlight, photoUrls)
   );
 
   // Strip unsafe tags entirely
@@ -195,6 +197,20 @@ function convertDomNode(
     }
     case 'img': {
       const alt = el.getAttribute('alt') || 'Chưa có mô tả alt';
+      const parentPhotoAttr = el.parentElement?.getAttribute('data-photo-index');
+      const ownPhotoAttr = el.getAttribute('data-photo-index');
+      const photoIdx = Number(ownPhotoAttr || parentPhotoAttr || 0);
+      const mappedUrl = photoIdx > 0 ? photoUrls[photoIdx] : undefined;
+      if (mappedUrl) {
+        return (
+          <img
+            key={key}
+            src={mappedUrl}
+            alt={alt}
+            className="w-full max-h-[460px] object-cover rounded-lg border border-slate-200 bg-slate-50"
+          />
+        );
+      }
       return (
         <span
           key={key}
@@ -211,7 +227,7 @@ function convertDomNode(
     }
     case 'figure':
       return (
-        <figure key={key} className="my-5 space-y-1.5">
+        <figure key={key} className="my-5 space-y-2">
           {children}
         </figure>
       );
@@ -265,6 +281,7 @@ export function SeoHtmlPreview({
   secondaryKeywords,
   locations = [],
   highlightKeywords,
+  photoUrls = {},
 }: SeoHtmlPreviewProps) {
   if (!html.trim()) {
     return (
@@ -277,7 +294,7 @@ export function SeoHtmlPreview({
   // Safely parse HTML using browser DOMParser and convert to React nodes (zero dangerouslySetInnerHTML)
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const nodes = Array.from(doc.body.childNodes).map((node, i) =>
-    convertDomNode(node, `root-${i}`, primaryKeyword, secondaryKeywords, locations, highlightKeywords)
+    convertDomNode(node, `root-${i}`, primaryKeyword, secondaryKeywords, locations, highlightKeywords, photoUrls)
   );
 
   return <article className="max-w-[70ch] mx-auto pb-12">{nodes}</article>;
