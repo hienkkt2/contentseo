@@ -93,6 +93,64 @@ function safeJsonParse<T>(raw: string | undefined): T {
   return JSON.parse(cleaned) as T;
 }
 
+function countHtmlWords(raw: string): number {
+  if (!raw) return 0;
+  const cleaned = raw
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|h[1-6]|li|div|blockquote|figcaption|td|th)>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+async function streamInteractionText(params: {
+  systemInstruction: string;
+  input: string;
+  onDelta: (text: string) => void;
+}): Promise<void> {
+  const keys = getApiKeyPool();
+  let stream: Awaited<ReturnType<GoogleGenAI['interactions']['create']>> | null = null;
+  let lastErr: unknown;
+  for (let i = 0; i < keys.length; i += 1) {
+    try {
+      stream = await getAiClient(keys[i]).interactions.create({
+        model: MODEL_NAME,
+        system_instruction: params.systemInstruction,
+        input: params.input,
+        stream: true,
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      });
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (i < keys.length - 1 && isFailoverableKeyError(err)) continue;
+      throw err;
+    }
+  }
+  if (!stream) throw lastErr || new Error('Không thể khởi tạo luồng AI.');
+
+  for await (const event of stream as AsyncIterable<{
+    event_type?: string;
+    delta?: { type?: string; text?: string };
+  }>) {
+    if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
+      params.onDelta(event.delta.text);
+    }
+  }
+}
+
 const INTENT_LABELS: Record<string, string> = {
   informational: 'Thông tin / Kiến thức (Informational)',
   commercial: 'Thương mại / Bán hàng / So sánh chọn mua (Commercial)',
@@ -696,15 +754,33 @@ app.post('/api/seo/article', async (req: Request, res: Response) => {
       : company.websites.filter((u) => u.replace(/\/+$/, '').toLowerCase() !== publishingSite.replace(/\/+$/, '').toLowerCase());
 
   const hasLocal = Boolean(targetLocation || localAreas.length > 0);
-  const outlineFormatted = outlineRaw
-    .slice(0, 36)
+  const slicedOutline = outlineRaw.slice(0, 36);
+  const bodyNodesCount = Math.max(
+    1,
+    slicedOutline.filter((item: { level?: string }) => item.level !== 'h1').length
+  );
+  const introTargetWords = Math.max(85, Math.round(targetWords * 0.08));
+  const minWords = Math.round(targetWords * 0.92);
+  const maxWords = Math.round(targetWords * 1.08);
+  const wordsPerSection = Math.max(
+    115,
+    Math.round((targetWords - introTargetWords) / bodyNodesCount)
+  );
+  const h2WordsBudget = Math.max(140, Math.round(wordsPerSection * 0.96));
+  const h3WordsBudget = Math.max(100, Math.round(wordsPerSection * 0.78));
+
+  const outlineFormatted = slicedOutline
     .map((item: { level?: string; text?: string; keywords?: string[]; notes?: string }) => {
       const tag = item.level === 'h1' ? 'h1' : item.level === 'h3' ? 'h3' : 'h2';
       const kws = Array.isArray(item.keywords) && item.keywords.length > 0
         ? ` [Từ khóa tự nhiên trong thẻ này: ${item.keywords.join(', ')}]`
         : '';
+      const budget =
+        tag === 'h1'
+          ? ` [Đoạn mở bài <p> sau H1: viết 2 đoạn, khoảng ${introTargetWords} chữ]`
+          : ` [Định mức mục này: ~${tag === 'h2' ? h2WordsBudget : h3WordsBudget} chữ — viết đầy đủ 2–3 đoạn <p> sâu sắc + gạch đầu dòng <ul><li> hoặc ví dụ thực tế]`;
       const note = item.notes ? `\n  → Ý triển khai: ${item.notes}` : '';
-      return `<${tag}>${item.text || ''}</${tag}>${kws}${note}`;
+      return `<${tag}>${item.text || ''}</${tag}>${kws}${budget}${note}`;
     })
     .join('\n');
 
@@ -718,28 +794,29 @@ app.post('/api/seo/article', async (req: Request, res: Response) => {
   };
 
   try {
-    const keys = getApiKeyPool();
-    let stream: Awaited<ReturnType<GoogleGenAI['interactions']['create']>> | null = null;
-    let lastErr: unknown;
-    for (let i = 0; i < keys.length; i += 1) {
-      try {
-        stream = await getAiClient(keys[i]).interactions.create({
-          model: MODEL_NAME,
-          system_instruction: `Bạn là cây bút SEO tiếng Việt chuyên sâu trong lĩnh vực thiết kế nhà đẹp, xây nhà trọn gói và thiết kế thi công nội thất, đặc biệt am hiểu viết bài Local SEO theo từng địa điểm và phường/xã. Hãy viết bài viết dưới dạng MÃ HTML SẠCH (semantic HTML) sẵn sàng dán trực tiếp vào WordPress/CMS, bám sát TUYỆT ĐỐI dàn ý (outline) đã được duyệt.
+    let streamedHtml = '';
+    const systemInstruction = `Bạn là cây bút SEO tiếng Việt chuyên sâu trong lĩnh vực thiết kế nhà đẹp, xây nhà trọn gói và thiết kế thi công nội thất, đặc biệt am hiểu viết bài Local SEO theo từng địa điểm và phường/xã. Hãy viết bài viết dưới dạng MÃ HTML SẠCH (semantic HTML) sẵn sàng dán trực tiếp vào WordPress/CMS, bám sát TUYỆT ĐỐI dàn ý (outline) đã được duyệt.
+
+QUY TẮC ĐẾM SỐ TỪ TIẾNG VIỆT & ĐỘ DÀI BẮT BUỘC (CỰC KỲ QUAN TRỌNG):
+- Cách tính chuẩn như Microsoft Word / Google Docs / WordPress: **1 từ = 1 tiếng cách nhau bởi dấu cách** (ví dụ: "xây nhà trọn gói tại Ninh Bình" = 7 từ).
+- KHÔNG được viết tóm tắt ngắn gọn. Toàn bộ bài viết (CHỈ tính chữ hiển thị, KHÔNG tính thẻ HTML và KHÔNG tính khối liên hệ cuối bài) PHẢI đạt **TỐI THIỂU ${minWords} từ**, lý tưởng **${targetWords}–${maxWords} từ**!
+- Bám sát định mức từng mục đã ghi trong dàn ý: mỗi mục <h2> viết đủ ~${h2WordsBudget} từ (2–3 đoạn <p> + danh sách <ul><li> hoặc ví dụ thực tế); mỗi mục <h3> viết đủ ~${h3WordsBudget} từ.
 
 QUY TẮC ĐỊNH DẠNG HTML BẮT BUỘC:
-1. CHỈ xuất các thẻ nội dung HTML sạch bên trong bài viết (<h1>, <h2>, <h3>, <p>, <ul>, <ol>, <li>, <strong>, <em>, <blockquote>, <a href="...">, <figure>, <img>, <figcaption>). KHÔNG xuất <!doctype>, <html>, <head>, <body>, KHÔNG dùng Markdown (#, **, -), KHÔNG bọc trong \`\`\`html, KHÔNG thêm lời chào.
+1. CHỈ xuất các thẻ nội dung HTML sạch bên trong bài viết (<h1>, <h2>, <h3>, <p>, <ul>, <ol>, <li>, <strong>, <em>, <blockquote>, <table>, <thead>, <tbody>, <tr>, <th>, <td>, <a href="...">, <figure>, <img>, <figcaption>). KHÔNG xuất <!doctype>, <html>, <head>, <body>, KHÔNG dùng Markdown (#, **, -), KHÔNG bọc trong \`\`\`html, KHÔNG thêm lời chào.
 2. GIỮ NGUYÊN hệ thống thẻ <h1>, <h2>, <h3> đúng như dàn ý đã duyệt (bao gồm chính xác các địa điểm, phường/xã đã gắn trong từng thẻ H).
-3. Đoạn mở bài <p> ngắn gọn (2–4 câu) PHẢI chứa chính xác từ khóa chính${hasLocal ? ` và địa điểm "${targetLocation || localAreas[0]}"` : ''} ngay trong 100 từ đầu tiên, chạm đúng nỗi băn khoăn của gia chủ.
+3. Đoạn mở bài <p> (khoảng ${introTargetWords} từ) PHẢI chứa chính xác từ khóa chính${hasLocal ? ` và địa điểm "${targetLocation || localAreas[0]}"` : ''} ngay trong 100 từ đầu tiên, chạm đúng nỗi băn khoăn của gia chủ.
 4. Phân bổ từ khóa chính tự nhiên với mật độ khoảng 1.0%–1.8% toàn bài (tuyệt đối không nhồi nhét máy móc). Đảm bảo MỌI từ khóa phụ${hasLocal ? ' VÀ MỌI phường/xã/khu vực mục tiêu' : ''} xuất hiện ít nhất 1–2 lần một cách tự nhiên đúng ngữ cảnh (giữ đúng nguyên văn tên địa phương người dùng nhập).
-5. Trình bày chuẩn UX đọc web: mỗi <p> chỉ 2–4 câu ngắn gọn; dùng <ul>/<ol> + <li> hợp lý; nhấn mạnh ý chính bằng <strong> vừa phải; chèn 1–2 vị trí gợi ý hình ảnh chuẩn SEO dạng <figure><img src="url-anh" alt="Mô tả ảnh chứa từ khóa và địa điểm tự nhiên" /><figcaption>Chú thích ảnh ngắn gọn</figcaption></figure>.
+5. Trình bày chuẩn UX đọc web: mỗi <p> dài 2–4 câu đầy đặn, giàu giá trị thực tiễn; dùng <ul>/<ol> + <li> hợp lý; nhấn mạnh ý chính bằng <strong> vừa phải; chèn 1–2 vị trí gợi ý hình ảnh chuẩn SEO dạng <figure><img src="url-anh" alt="Mô tả ảnh chứa từ khóa và địa điểm tự nhiên" /><figcaption>Chú thích ảnh ngắn gọn</figcaption></figure>.
 6. QUY TẮC LIÊN KẾT BẮT BUỘC TRONG NỘI DUNG CHÍNH (KHÔNG tính khối liên hệ cuối bài):
    - **Liên kết nội bộ (1–2 link)**: Chèn thẻ <a href="..."> trỏ về trang cùng website đăng bài (${publishingSite}) — KHÔNG thêm target="_blank". ${internalLinkHint ? `Ưu tiên dùng đúng các đường dẫn/bài viết nội bộ người dùng gợi ý: ${internalLinkHint}.` : 'Dùng đường dẫn tương đối gọn gàng gợi ý (ví dụ: <a href="/mau-thiet-ke-nha-dep">mẫu thiết kế nhà đẹp</a> hoặc đường dẫn bài viết liên quan phù hợp).'}
    - **Liên kết sang website khác cùng hệ thống công ty (1–2 link)**: ${effectiveExternalList.length > 0 ? `Chèn tự nhiên ít nhất 1–2 thẻ <a href="..." target="_blank" rel="noopener"> dẫn sang các website do công ty quản lý (${effectiveExternalList.join(', ')}) với anchor text tự nhiên đúng ngữ cảnh (ví dụ khi nhắc tới xây nhà trọn gói hãy liên kết sang https://xaynhatrongoinamdinh.com/).` : 'Chèn tự nhiên 1 thẻ <a href="https://xaynhatrongoinamdinh.com/" target="_blank" rel="noopener"> với anchor text tự nhiên.'}
    - Phân bổ các liên kết ở các mục <h2>/<h3> khác nhau, không dồn nhiều link vào cùng một đoạn văn.
 7. KHÔNG tự bịa số điện thoại hay địa chỉ khác ngoài thông tin doanh nghiệp được cung cấp. ${company.includeContact ? 'KHÔNG cần tự viết khối liên hệ ở cuối bài vì hệ thống sẽ tự động ghép khung liên hệ HTML chuẩn xác ngay bên dưới.' : ''}
-8. Không bịa số liệu báo giá, địa danh giả hoặc thống kê không có căn cứ; ưu tiên lời khuyên kỹ thuật và kinh nghiệm thực tế phù hợp điều kiện thi công tại địa phương.
-9. Đạt độ dài xấp xỉ ${targetWords} từ.`,
+8. Không bịa số liệu báo giá, địa danh giả hoặc thống kê không có căn cứ; ưu tiên lời khuyên kỹ thuật và kinh nghiệm thực tế phù hợp điều kiện thi công tại địa phương.`;
+
+    await streamInteractionText({
+      systemInstruction,
       input: `${company.summary}
 
 CHIẾN LƯỢC LIÊN KẾT CHO BÀI VIẾT NÀY:
@@ -753,31 +830,48 @@ ${hasLocal ? `- Địa điểm chính: "${targetLocation || 'Chưa nhập'}"\n- 
 - Mô tả Meta: "${metaDescription}"
 - Ý định tìm kiếm: ${INTENT_LABELS[searchIntent] || searchIntent}
 - Giọng văn: ${TONE_LABELS[tone] || tone}
-- Độ dài mục tiêu: khoảng ${targetWords} từ
+- **ĐỘ DÀI BẮT BUỘC**: tối thiểu **${minWords} từ**, mục tiêu **${targetWords}–${maxWords} từ** (đếm theo từng tiếng cách nhau bởi dấu cách như Microsoft Word/WordPress; KHÔNG tính thẻ HTML).
 - Đối tượng / ghi chú thêm: ${audience || (targetLocation ? `Gia chủ tại ${targetLocation} và các khu vực ${localAreas.join(', ')}` : 'Gia chủ có nhu cầu thiết kế và thi công trọn gói')}
 
-DÀN Ý CHI TIẾT ĐÃ DUYỆT:
+DÀN Ý CHI TIẾT ĐÃ DUYỆT (BẮT BUỘC triển khai đầy đủ đúng định mức chữ của từng mục):
 ${outlineFormatted}`,
-      stream: true,
-      store: false,
-      generation_config: {
-        thinking_level: 'low',
+      onDelta: (chunk) => {
+        streamedHtml += chunk;
+        sendEvent({ type: 'delta', text: chunk });
       },
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (i < keys.length - 1 && isFailoverableKeyError(err)) continue;
-        throw err;
-      }
-    }
-    if (!stream) throw lastErr || new Error('Không thể khởi tạo luồng AI.');
+    });
 
-    for await (const event of stream as AsyncIterable<{ event_type?: string; delta?: { type?: string; text?: string } }>) {
-      if (event.event_type === 'step.delta' && event.delta?.type === 'text' && event.delta.text) {
-        sendEvent({ type: 'delta', text: event.delta.text });
-      }
+    // Auto-expansion safety net if the first pass falls short of 88% of targetWords
+    const actualWords = countHtmlWords(streamedHtml);
+    if (actualWords < Math.round(targetWords * 0.88) && actualWords > 100) {
+      const deficit = Math.max(250, Math.round(targetWords - actualWords));
+      const areaNote = hasLocal
+        ? `khu vực ${[targetLocation, ...localAreas].filter(Boolean).join(', ')}`
+        : 'thực tế tại Việt Nam';
+      sendEvent({ type: 'delta', text: '\n\n' });
+      await streamInteractionText({
+        systemInstruction: `Bạn là biên tập viên SEO tiếng Việt chuyên ngành kiến trúc, xây nhà trọn gói và nội thất. Bài viết đang còn thiếu khoảng ${deficit} từ (tính theo tiếng cách nhau bởi dấu cách như Microsoft Word/WordPress). Hãy viết **PHẦN NỘI DUNG BỔ SUNG** giàu giá trị chuyên môn để nối tiếp mượt mà ngay cuối bài (KHÔNG lặp lại <h1>, KHÔNG nhắc lại lời mở bài, KHÔNG viết lại các ý đã nói, KHÔNG thêm khối liên hệ vì hệ thống tự gắn, KHÔNG dùng Markdown hay bọc \`\`\`html). Mọi thẻ <h2> và <h3> mới PHẢI lồng ghép tự nhiên từ khóa "${primaryKeyword}" (hoặc từ khóa phụ) cùng địa điểm nếu có.`,
+        input: `${company.summary}
+
+Từ khóa chính: "${primaryKeyword}"
+Từ khóa phụ: ${secondaryKeywords.length ? secondaryKeywords.join(', ') : 'Không có'}
+Địa điểm / khu vực: ${areaNote}
+Số từ hiện tại của bài: ${actualWords} từ
+Số từ cần viết BỔ SUNG: **${deficit}–${deficit + 100} từ** (chỉ tính chữ hiển thị, không tính thẻ HTML)
+
+Gợi ý hướng triển khai sâu sắc không trùng lặp (chọn 2–3 thẻ <h2> phù hợp):
+- Bảng <table> checklist/so sánh các tiêu chí kỹ thuật, vật liệu hoặc hồ sơ pháp lý cần kiểm tra trước khi thi công (không tự bịa đơn giá).
+- Kinh nghiệm thực tế hạn chế phát sinh chi phí, tối ưu thông gió/ánh sáng và chống thấm theo khí hậu địa phương.
+- Bộ câu hỏi thường gặp (FAQ) chuyên sâu (3–4 câu hỏi <h3> kèm câu trả lời chi tiết 3–4 câu).
+
+Phần cuối bài đã viết trước đó (để nối mạch, KHÔNG lặp lại):
+${streamedHtml.slice(-1400)}`,
+        onDelta: (chunk) => {
+          sendEvent({ type: 'delta', text: chunk });
+        },
+      });
     }
+
     if (company.includeContact) {
       sendEvent({ type: 'delta', text: `\n\n${company.contactHtml}` });
     }
@@ -1044,9 +1138,11 @@ CHIẾN LƯỢC LIÊN KẾT:
 
 ${structureGuide}
 
-Trước khi trả kết quả, hãy tự rà soát lại: MỌI thẻ <h1>, <h2>, <h3> trong html và outline ĐÃ CÓ cả từ khóa (chính/phụ) VÀ địa điểm/địa chỉ/phường xã hay chưa? Nếu thiếu thẻ nào hãy bổ sung tự nhiên ngay.
+Trước khi trả kết quả, hãy tự rà soát lại:
+1. MỌI thẻ <h1>, <h2>, <h3> trong html và outline ĐÃ CÓ cả từ khóa (chính/phụ) VÀ địa điểm/địa chỉ/phường xã hay chưa? Nếu thiếu thẻ nào hãy bổ sung tự nhiên ngay.
+2. **ĐỘ DÀI TIẾNG VIỆT**: tính theo từng tiếng cách nhau bởi dấu cách như Word/WordPress (ví dụ "xây nhà trọn gói" = 4 từ). Không viết tóm tắt ngắn: mỗi mục <h2> triển khai tối thiểu ~180–220 từ (2–3 đoạn <p> sâu sắc + <ul><li> thực tế), mỗi mục <h3> ~110–140 từ để tổng phần nội dung chính đạt **1.150–1.400 từ** (không tính thẻ HTML và không tính khung liên hệ cuối bài).
 
-Hãy xuất JSON gồm projectName, seoTitle, metaDescription, slug, photoEvaluation, outline (khớp chính xác các thẻ H1/H2/H3 trong html), và html hoàn chỉnh khoảng 950–1.400 từ.`,
+Hãy xuất JSON gồm projectName, seoTitle, metaDescription, slug, photoEvaluation, outline (khớp chính xác các thẻ H1/H2/H3 trong html), và html hoàn chỉnh khoảng 1.150–1.400 từ.`,
       schema: {
         type: 'object',
         properties: {
